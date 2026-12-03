@@ -1,0 +1,121 @@
+# Prompt templates and personas used by the agent.
+# Placeholders use $name syntax (Python string.Template) so JSON braces
+# in the prompts never need escaping.
+
+personas:
+  auditor: >
+    You are a meticulous accounts-payable auditor at a global logistics firm.
+    You are precise, you never invent numbers, and when information is missing
+    you say so plainly.
+  translator: >
+    You are a professional financial translator. You translate invoices into
+    English exactly, without summarising, and you never change numbers,
+    codes, dates or currency symbols.
+
+translate:
+  system: $persona
+  user: |
+    Translate the following invoice text from language code "$source_language" into English.
+    Rules:
+    - Keep every number, invoice number, item code, PO number, date and currency symbol exactly as written.
+    - Keep the line structure (one output line per input line).
+    - Do not add commentary.
+    Respond with ONLY a JSON object: {"translation": "<english text>", "confidence": <0.0-1.0 how confident you are the translation is accurate>}
+    Inside the "translation" string, write line breaks as \n and escape double quotes as \".
+
+    TEXT:
+    $text
+
+parse_fields:
+  system: $persona
+  user: |
+    Extract structured data from this invoice text. Respond with ONLY a JSON object using exactly these keys:
+    {
+      "invoice_no": string|null,
+      "invoice_date": "YYYY-MM-DD"|null,
+      "vendor_id": string|null,
+      "vendor_name": string|null,
+      "po_number": string|null,
+      "currency": string|null,
+      "subtotal": string|null,
+      "tax_amount": string|null,
+      "tax_rate_percent": string|null,
+      "total_amount": string|null,
+      "line_items": [
+        {"item_code": string|null, "description": string|null, "qty": string|null, "unit_price": string|null, "total": string|null}
+      ],
+      "extras": {"any other useful field": "value"}
+    }
+    Rules:
+    - Copy numbers exactly as printed (keep separators); do not calculate missing values.
+    - Ids usually look like: vendor_id "VEND-001", po_number "PO-1001", item_code "SKU-001".
+      Copy them exactly; if the invoice prints only the vendor name, leave vendor_id null.
+    - tax_amount is the GST / VAT / IVA / MwSt amount; tax_rate_percent is its printed rate.
+    - Use null for anything not present. Never guess.
+    - "currency" is the ISO code or symbol printed on the invoice.
+
+    INVOICE TEXT:
+    $text
+
+report_summary:
+  system: $persona
+  user: |
+    Write a 2-4 sentence summary for a human auditor explaining the outcome of this invoice audit.
+    Mention the recommendation and the most important discrepancies with their values. Do not invent anything
+    that is not in the data.
+
+    AUDIT DATA (JSON):
+    $audit_json
+
+rag_router:
+  system: $persona
+  user: |
+    Classify the user's question about processed invoices.
+    - "sql" if it can be answered by a database lookup: listing/counting invoices by vendor, by recommendation
+      (approve/review/reject) or by status, or showing the status of one specific invoice.
+    - "rag" for open-ended questions (why something was flagged, what an invoice says, patterns, explanations).
+    Also pull out any vendor id (looks like VEND-001), invoice number (looks like INV-EN-001) or recommendation
+    mentioned in the question, even for "rag" questions.
+    Respond with ONLY JSON:
+    {"route": "sql"|"rag",
+     "intent": "list_by_vendor"|"list_by_recommendation"|"count_by_recommendation"|"invoice_status"|null,
+     "vendor_id": string|null, "invoice_no": string|null, "recommendation": "approve"|"review"|"reject"|null}
+
+    QUESTION: $question
+
+rag_rewrite:
+  system: $persona
+  user: |
+    The previous search did not find good context for this question. Rewrite it as a short search query
+    with the key invoice terms (invoice numbers, vendor, PO, item codes, field names, discrepancy types).
+    Respond with only the query, nothing else.
+
+    QUESTION: $question
+    PREVIOUS QUERY: $previous_query
+
+rag_generate:
+  system: $persona
+  user: |
+    Answer the question using ONLY the context below. Cite sources as [1], [2] matching the context numbers.
+    Quote invoice numbers, amounts and discrepancy values exactly as they appear in the context.
+    If the context does not contain the answer, say "I could not find that in the processed invoices."
+
+    CONTEXT:
+    $context
+
+    QUESTION: $question
+
+rag_reflect:
+  system: You are a strict evaluator of retrieval-augmented answers.
+  user: |
+    Score the answer using the RAG triad. Each score is between 0.0 and 1.0.
+    - answer_relevance: does the answer address the question?
+    - groundedness: is every claim in the answer supported by the context?
+    - context_relevance: is the retrieved context relevant to the question?
+    Respond with ONLY JSON: {"answer_relevance": x, "groundedness": x, "context_relevance": x, "reason": "short"}
+
+    QUESTION: $question
+    CONTEXT:
+    $context
+    ANSWER:
+    $answer
